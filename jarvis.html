@@ -51,6 +51,7 @@
     let started = false;
     let wakeLock = null;
     let recognition = null;
+    let lastCommandTime = 0;
 
     async function keepScreenAwake() {
       try {
@@ -72,6 +73,43 @@
       } catch (e) {}
     }
 
+    function getCurrentTimeReply() {
+      const now = new Date();
+      const timeStr = now.toLocaleTimeString('en-IN', {
+        hour: 'numeric',
+        minute: '2-digit',
+        hour12: true
+      });
+      return 'The time is ' + timeStr;
+    }
+
+    function handleCommand(rawText) {
+      const text = rawText.toLowerCase().trim();
+      const nowMs = Date.now();
+      if (nowMs - lastCommandTime < 1500) return;
+
+      if (!text.includes('jarvis')) return;
+
+      const afterWake = text.split('jarvis').slice(1).join(' ').trim();
+      lastCommandTime = nowMs;
+
+      if (!afterWake) {
+        statusText.textContent = 'YES BOSS';
+        speak('Yes boss');
+        return;
+      }
+
+      if (afterWake.includes('time')) {
+        const reply = getCurrentTimeReply();
+        statusText.textContent = reply.toUpperCase();
+        speak(reply);
+        return;
+      }
+
+      statusText.textContent = 'COMMAND: ' + afterWake.toUpperCase();
+      speak('Yes boss, I heard ' + afterWake);
+    }
+
     function startListening() {
       const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
       if (!SpeechRec) {
@@ -80,7 +118,7 @@
       }
       recognition = new SpeechRec();
       recognition.continuous = true;
-      recognition.interimResults = true;
+      recognition.interimResults = false;
       recognition.lang = 'en-IN';
 
       recognition.onstart = () => {
@@ -91,12 +129,8 @@
       };
       recognition.onresult = (event) => {
         const idx = event.results.length - 1;
-        const transcript = event.results[idx][0].transcript.toLowerCase();
-        statusText.textContent = 'HEARD: ' + transcript;
-        if (transcript.includes('jarvis')) {
-          statusText.textContent = 'YES BOSS';
-          speak('Yes boss');
-        }
+        const transcript = event.results[idx][0].transcript;
+        handleCommand(transcript);
       };
       recognition.onend = () => {
         if (started) {
