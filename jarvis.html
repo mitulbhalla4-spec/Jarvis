@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Jarvis Hologram</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      background-color: #000000;
+      color: #00f0ff;
+      font-family: Arial, sans-serif;
+      width: 100%;
+      height: 100%;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      overflow: hidden;
+      touch-action: manipulation;
+    }
+    #core {
+      width: 150px;
+      height: 150px;
+      border-radius: 50%;
+      border: 4px solid #00f0ff;
+      box-shadow: 0 0 30px #00f0ff, inset 0 0 25px #00f0ff;
+      margin-bottom: 24px;
+      transition: transform 0.25s ease, box-shadow 0.25s ease;
+    }
+    #core.active {
+      transform: scale(1.2);
+      box-shadow: 0 0 60px #00f0ff, inset 0 0 40px #00f0ff;
+    }
+    #status {
+      font-size: 16px;
+      letter-spacing: 2px;
+      text-transform: uppercase;
+      text-align: center;
+      padding: 0 16px;
+    }
+  </style>
+</head>
+<body>
+  <div id="core"></div>
+  <div id="status">TAP TO ACTIVATE</div>
+
+  <script>
+    const statusText = document.getElementById('status');
+    const core = document.getElementById('core');
+    let started = false;
+    let wakeLock = null;
+    let recognition = null;
+
+    async function keepScreenAwake() {
+      try {
+        if ('wakeLock' in navigator) {
+          wakeLock = await navigator.wakeLock.request('screen');
+        }
+      } catch (e) {}
+    }
+
+    function speak(text) {
+      try {
+        window.speechSynthesis.cancel();
+        const utter = new SpeechSynthesisUtterance(text);
+        utter.rate = 1.0;
+        utter.pitch = 0.9;
+        core.classList.add('active');
+        utter.onend = () => core.classList.remove('active');
+        window.speechSynthesis.speak(utter);
+      } catch (e) {}
+    }
+
+    function startListening() {
+      const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+      if (!SpeechRec) {
+        statusText.textContent = 'SPEECH API NOT SUPPORTED';
+        return;
+      }
+      recognition = new SpeechRec();
+      recognition.continuous = true;
+      recognition.interimResults = true;
+      recognition.lang = 'en-IN';
+
+      recognition.onstart = () => {
+        statusText.textContent = 'LISTENING FOR "JARVIS"...';
+      };
+      recognition.onerror = (e) => {
+        statusText.textContent = 'MIC ERROR: ' + e.error;
+      };
+      recognition.onresult = (event) => {
+        const idx = event.results.length - 1;
+        const transcript = event.results[idx][0].transcript.toLowerCase();
+        statusText.textContent = 'HEARD: ' + transcript;
+        if (transcript.includes('jarvis')) {
+          statusText.textContent = 'YES BOSS';
+          speak('Yes boss');
+        }
+      };
+      recognition.onend = () => {
+        if (started) {
+          try { recognition.start(); } catch (e) {}
+        }
+      };
+
+      try {
+        recognition.start();
+      } catch (e) {
+        statusText.textContent = 'START FAILED: ' + e.message;
+      }
+    }
+
+    async function activateJarvis() {
+      if (started) return;
+      started = true;
+      statusText.textContent = 'ACTIVATING...';
+      await keepScreenAwake();
+      speak('Jarvis online');
+      startListening();
+    }
+
+    document.addEventListener('click', activateJarvis);
+    core.addEventListener('click', activateJarvis);
+    statusText.addEventListener('click', activateJarvis);
+  </script>
+</body>
+</html>
