@@ -19,95 +19,266 @@
       overflow: hidden;
       touch-action: manipulation;
     }
-    #core {
-      width: 150px;
-      height: 150px;
-      border-radius: 50%;
-      border: 4px solid #00f0ff;
-      box-shadow: 0 0 30px #00f0ff, inset 0 0 25px #00f0ff;
-      margin-bottom: 24px;
-      transition: transform 0.25s ease, box-shadow 0.25s ease;
+    #robotWrap {
+      width: 220px;
+      height: 220px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      opacity: 0.15;
+      transform: scale(0.92);
+      transition: opacity 0.35s ease, transform 0.35s ease, filter 0.35s ease;
+      filter: drop-shadow(0 0 12px #00f0ff);
+      margin-bottom: 14px;
     }
-    #core.active {
-      transform: scale(1.2);
-      box-shadow: 0 0 60px #00f0ff, inset 0 0 40px #00f0ff;
+    #robotWrap.awake {
+      opacity: 1;
+      transform: scale(1.05);
+      filter: drop-shadow(0 0 28px #00f0ff);
     }
+    .holo-stroke { stroke: #00f0ff; fill: none; stroke-linecap: round; stroke-linejoin: round; }
+    .holo-fill { fill: #00f0ff; }
+    #mouth { transition: ry 0.08s ease; }
     #status {
       font-size: 16px;
       letter-spacing: 2px;
       text-transform: uppercase;
       text-align: center;
       padding: 0 16px;
+      margin-bottom: 6px;
+    }
+    #sub {
+      font-size: 12px;
+      opacity: 0.8;
+      text-align: center;
+      padding: 0 20px;
+      margin-bottom: 12px;
+    }
+    .controls {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      justify-content: center;
+      padding: 0 12px;
+    }
+    button {
+      background: transparent;
+      color: #00f0ff;
+      border: 1px solid #00f0ff;
+      padding: 6px 12px;
+      font-size: 11px;
+      letter-spacing: 1px;
+      border-radius: 6px;
     }
   </style>
 </head>
 <body>
-  <div id="core"></div>
+  <div id="robotWrap">
+    <svg viewBox="0 0 220 220" width="210" height="210">
+      <circle cx="110" cy="110" r="100" class="holo-stroke" stroke-width="2" stroke-dasharray="14 8" />
+      <circle cx="110" cy="110" r="90" class="holo-stroke" stroke-width="1.5" opacity="0.6" />
+      <rect x="52" y="48" width="116" height="122" rx="28" class="holo-stroke" stroke-width="3.5" />
+      <line x1="110" y1="24" x2="110" y2="48" class="holo-stroke" stroke-width="3" />
+      <circle cx="110" cy="20" r="5" class="holo-fill" />
+      <rect x="40" y="92" width="10" height="32" rx="4" class="holo-stroke" stroke-width="2.5" />
+      <rect x="170" y="92" width="10" height="32" rx="4" class="holo-stroke" stroke-width="2.5" />
+      <ellipse id="eyeL" cx="85" cy="96" rx="13" ry="13" class="holo-fill" />
+      <ellipse id="eyeR" cx="135" cy="96" rx="13" ry="13" class="holo-fill" />
+      <ellipse id="mouth" cx="110" cy="140" rx="24" ry="4" class="holo-fill" />
+    </svg>
+  </div>
+
   <div id="status">TAP TO ACTIVATE</div>
+  <div id="sub"></div>
+  <div class="controls">
+    <button id="modeBtn" type="button">ACCESS: FAMILY DEMO</button>
+    <button id="ytBtn" type="button">OPEN YT SONG</button>
+  </div>
 
   <script>
+    // Optional: set a specific YouTube video URL (or leave blank to search)
+    const DEFAULT_YT_URL = '';
+
+    // Optional existing ESP32 IP on 5GG Wi-Fi (zero relay wiring changes)
+    const ESP32_IP = '';
+
+    // Demo voice-gate code word (Web Speech API cannot verify real speaker identity)
+    const DEMO_VOICE_KEY = 'bhalla';
+
+    const robotWrap = document.getElementById('robotWrap');
+    const eyeL = document.getElementById('eyeL');
+    const eyeR = document.getElementById('eyeR');
+    const mouth = document.getElementById('mouth');
     const statusText = document.getElementById('status');
-    const core = document.getElementById('core');
+    const subText = document.getElementById('sub');
+    const modeBtn = document.getElementById('modeBtn');
+    const ytBtn = document.getElementById('ytBtn');
+
     let started = false;
+    let strictDemoGate = true; // true = requires DEMO_VOICE_KEY or rejects with "Sorry, you are not my boss"
     let wakeLock = null;
     let recognition = null;
-    let lastCommandTime = 0;
+    let restartTimer = null;
+    let mouthTimer = null;
+    let sleepTimer = null;
+    let lastHeardAt = Date.now();
+    let lastCommandAt = 0;
 
     async function keepScreenAwake() {
       try {
-        if ('wakeLock' in navigator) {
+        if ('wakeLock' in navigator && (!wakeLock || wakeLock.released)) {
           wakeLock = await navigator.wakeLock.request('screen');
         }
       } catch (e) {}
     }
 
+    setInterval(() => {
+      if (!started) return;
+      eyeL.setAttribute('ry', '1.5');
+      eyeR.setAttribute('ry', '1.5');
+      setTimeout(() => {
+        eyeL.setAttribute('ry', '13');
+        eyeR.setAttribute('ry', '13');
+      }, 140);
+    }, 3600);
+
+    function wakeRobotVisual() {
+      robotWrap.classList.add('awake');
+      clearTimeout(sleepTimer);
+      sleepTimer = setTimeout(() => {
+        robotWrap.classList.remove('awake');
+      }, 10000);
+    }
+
+    function startMouthTalk() {
+      clearInterval(mouthTimer);
+      let open = false;
+      mouthTimer = setInterval(() => {
+        open = !open;
+        mouth.setAttribute('ry', open ? '12' : '3');
+      }, 120);
+    }
+
+    function stopMouthTalk() {
+      clearInterval(mouthTimer);
+      mouth.setAttribute('ry', '4');
+    }
+
     function speak(text) {
+      wakeRobotVisual();
       try {
         window.speechSynthesis.cancel();
         const utter = new SpeechSynthesisUtterance(text);
+        utter.lang = 'en-IN';
         utter.rate = 1.0;
         utter.pitch = 0.9;
-        core.classList.add('active');
-        utter.onend = () => core.classList.remove('active');
+        startMouthTalk();
+        utter.onend = () => stopMouthTalk();
+        utter.onerror = () => stopMouthTalk();
         window.speechSynthesis.speak(utter);
+      } catch (e) {
+        stopMouthTalk();
+      }
+    }
+
+    function playYouTubeSong(queryText) {
+      const q = (queryText || 'Dhol Jageero Da Diljit Dosanjh').trim();
+      const url = DEFAULT_YT_URL || `https://www.youtube.com/results?search_query=${encodeURIComponent(q)}`;
+      subText.textContent = 'OPENING YOUTUBE: ' + q.toUpperCase();
+      speak('Playing on YouTube');
+      window.open(url, '_blank', 'noopener,noreferrer');
+    }
+
+    async function sendEspCommand(path, label) {
+      if (!ESP32_IP) return;
+      try {
+        await fetch(`http://${ESP32_IP}${path}`, { mode: 'no-cors' });
+        subText.textContent = 'WIFI SENT: ' + label.toUpperCase();
       } catch (e) {}
     }
 
-    function getCurrentTimeReply() {
-      const now = new Date();
-      const timeStr = now.toLocaleTimeString('en-IN', {
+    function getTimeOnly() {
+      return new Date().toLocaleTimeString('en-IN', {
         hour: 'numeric',
         minute: '2-digit',
         hour12: true
       });
-      return 'The time is ' + timeStr;
+    }
+
+    function getDayOnly() {
+      return new Date().toLocaleDateString('en-IN', { weekday: 'long' });
+    }
+
+    function scheduleRestart(delayMs = 400) {
+      clearTimeout(restartTimer);
+      if (!started || document.hidden) return;
+      restartTimer = setTimeout(() => {
+        try { recognition.start(); } catch (e) { scheduleRestart(1200); }
+      }, delayMs);
+    }
+
+    function isAuthorizedDemo(text) {
+      if (!strictDemoGate) return true;
+      // Browser speech API cannot verify real voice prints; this checks your demo key word
+      return text.includes(DEMO_VOICE_KEY) || text.includes('mithul') || text.includes('mitul') || text.includes('mom') || text.includes('mother');
     }
 
     function handleCommand(rawText) {
       const text = rawText.toLowerCase().trim();
-      const nowMs = Date.now();
-      if (nowMs - lastCommandTime < 1500) return;
-
+      const now = Date.now();
+      if (now - lastCommandAt < 1200) return;
       if (!text.includes('jarvis')) return;
+      lastCommandAt = now;
 
-      const afterWake = text.split('jarvis').slice(1).join(' ').trim();
-      lastCommandTime = nowMs;
+      wakeRobotVisual();
 
-      if (!afterWake) {
-        statusText.textContent = 'YES BOSS';
-        speak('Yes boss');
+      if (!isAuthorizedDemo(text)) {
+        statusText.textContent = 'NOT AUTHORIZED';
+        subText.textContent = 'DEMO GATE ACTIVE (TAP ACCESS TO TOGGLE)';
+        speak('Sorry, you are not my boss');
         return;
       }
 
-      if (afterWake.includes('time')) {
-        const reply = getCurrentTimeReply();
-        statusText.textContent = reply.toUpperCase();
-        speak(reply);
+      if (text.includes('song') || text.includes('music') || text.includes('youtube') || text.includes('play')) {
+        const query = text.replace(/hey jarvis|jarvis|play|song|music|on youtube|youtube/gi, '').trim();
+        playYouTubeSong(query);
         return;
       }
 
-      statusText.textContent = 'COMMAND: ' + afterWake.toUpperCase();
-      speak('Yes boss, I heard ' + afterWake);
+      if (text.includes('light') && text.includes('on')) {
+        statusText.textContent = 'GOLDEN LIGHT ON';
+        sendEspCommand('/light/on', 'light on');
+        speak('Yes boss, turning on light');
+        return;
+      }
+      if (text.includes('light') && text.includes('off')) {
+        statusText.textContent = 'GOLDEN LIGHT OFF';
+        sendEspCommand('/light/off', 'light off');
+        speak('Yes boss, turning off light');
+        return;
+      }
+
+      if (text.includes('day') && text.includes('time')) {
+        const msg = `${getDayOnly()}, ${getTimeOnly()}`;
+        statusText.textContent = msg.toUpperCase();
+        speak(msg);
+        return;
+      }
+      if (text.includes('day')) {
+        const d = getDayOnly();
+        statusText.textContent = d.toUpperCase();
+        speak(d);
+        return;
+      }
+      if (text.includes('time')) {
+        const t = getTimeOnly();
+        statusText.textContent = t.toUpperCase();
+        speak(t);
+        return;
+      }
+
+      statusText.textContent = 'YES BOSS';
+      speak('Yes boss');
     }
 
     function startListening() {
@@ -122,40 +293,73 @@
       recognition.lang = 'en-IN';
 
       recognition.onstart = () => {
-        statusText.textContent = 'LISTENING FOR "JARVIS"...';
+        lastHeardAt = Date.now();
+        statusText.textContent = 'LISTENING FOR "HEY JARVIS"...';
       };
       recognition.onerror = (e) => {
+        if (e.error === 'no-speech' || e.error === 'aborted') {
+          scheduleRestart(300);
+          return;
+        }
         statusText.textContent = 'MIC ERROR: ' + e.error;
+        scheduleRestart(1200);
       };
       recognition.onresult = (event) => {
-        const idx = event.results.length - 1;
-        const transcript = event.results[idx][0].transcript;
+        lastHeardAt = Date.now();
+        const transcript = event.results[event.results.length - 1][0].transcript;
+        subText.textContent = 'HEARD: ' + transcript;
         handleCommand(transcript);
       };
-      recognition.onend = () => {
-        if (started) {
-          try { recognition.start(); } catch (e) {}
-        }
-      };
+      recognition.onend = () => scheduleRestart(300);
+      scheduleRestart(50);
+    }
 
-      try {
-        recognition.start();
-      } catch (e) {
-        statusText.textContent = 'START FAILED: ' + e.message;
+    setInterval(() => {
+      if (started && !document.hidden && Date.now() - lastHeardAt > 25000) {
+        try { recognition && recognition.stop(); } catch (e) {}
+        scheduleRestart(250);
+      }
+    }, 10000);
+
+    document.addEventListener('visibilitychange', async () => {
+      if (!document.hidden && started) {
+        await keepScreenAwake();
+        // When returning from a turned-off/locked screen, greet with robot if wake word is spoken
+        statusText.textContent = 'RESUMED · SAY "HEY JARVIS"';
+        scheduleRestart(300);
+      }
+    });
+
+    async function activateJarvis() {
+      if (!started) {
+        started = true;
+        statusText.textContent = 'ACTIVATING...';
+        await keepScreenAwake();
+        speak('Yes boss, Jarvis online');
+        startListening();
+      } else {
+        await keepScreenAwake();
+        wakeRobotVisual();
+        try { recognition && recognition.stop(); } catch (e) {}
+        scheduleRestart(150);
+        statusText.textContent = 'LISTENING FOR "HEY JARVIS"...';
       }
     }
 
-    async function activateJarvis() {
-      if (started) return;
-      started = true;
-      statusText.textContent = 'ACTIVATING...';
-      await keepScreenAwake();
-      speak('Jarvis online');
-      startListening();
-    }
+    modeBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      strictDemoGate = !strictDemoGate;
+      modeBtn.textContent = strictDemoGate ? 'ACCESS: FAMILY DEMO' : 'ACCESS: OPEN';
+      subText.textContent = strictDemoGate ? 'REQUIRES KEYWORD FOR YES BOSS' : 'ALL VOICES ALLOWED';
+    });
+
+    ytBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      playYouTubeSong();
+    });
 
     document.addEventListener('click', activateJarvis);
-    core.addEventListener('click', activateJarvis);
+    robotWrap.addEventListener('click', activateJarvis);
     statusText.addEventListener('click', activateJarvis);
   </script>
 </body>
